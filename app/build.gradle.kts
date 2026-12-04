@@ -27,6 +27,12 @@ android {
             useSupportLibrary = true
         }
 
+        // Only package native code (Tesseract OCR) for real phones' ARM CPUs. x86/x86_64 are only
+        // used by emulators and roughly double the native-library size of the APK.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+
         // Optional AI question mode, configured only at build time (there is no in-app Settings
         // screen). Values come from environment variables first - GitHub Actions passes the repo
         // secrets AI_API_KEY / AI_BASE_URL / AI_MODEL this way - then Gradle properties
