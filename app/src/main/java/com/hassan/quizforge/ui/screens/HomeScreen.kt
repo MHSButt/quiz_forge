@@ -1,13 +1,10 @@
 package com.hassan.quizforge.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,12 +33,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -60,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.hassan.quizforge.ai.AiSettings
+import com.hassan.quizforge.ui.components.LoadingOverlay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -217,7 +212,8 @@ fun HomeScreen(
                 LoadingOverlay(
                     message = loadingMessage,
                     progress = loadingProgress,
-                    onSkip = onSkipLoading
+                    actionLabel = if (onSkipLoading != null) "Skip - I'll pick pages myself" else null,
+                    onAction = onSkipLoading
                 )
             }
         }
@@ -292,65 +288,5 @@ private fun HowItWorksStep(number: Int, text: String) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-    }
-}
-
-@Composable
-private fun LoadingOverlay(message: String, progress: Float?, onSkip: (() -> Unit)?) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.4f))
-            // Swallow taps so nothing underneath can be pressed while work is running.
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Card(
-            shape = MaterialTheme.shapes.large,
-            modifier = Modifier.padding(32.dp).widthIn(max = 420.dp).fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                if (progress == null) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                } else {
-                    val animated by animateFloatAsState(
-                        targetValue = progress.coerceIn(0f, 1f),
-                        animationSpec = tween(250),
-                        label = "loading-progress"
-                    )
-                    Text(
-                        "${(animated * 100).toInt()}%",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    LinearProgressIndicator(
-                        progress = { animated },
-                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
-                    )
-                }
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center
-                )
-                if (onSkip != null) {
-                    Spacer(Modifier.height(16.dp))
-                    OutlinedButton(onClick = onSkip, shape = MaterialTheme.shapes.medium) {
-                        Text("Skip - I'll pick pages myself")
-                    }
-                }
-            }
-        }
     }
 }

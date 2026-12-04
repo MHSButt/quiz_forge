@@ -5,16 +5,33 @@ import com.hassan.quizforge.model.McqQuestion
 import com.hassan.quizforge.model.ShortAnswerQuestion
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.Dispatchers
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+
+/**
+ * A progress report from [AiQuestionClient.generate], for the loading screen.
+ * [questionsReady] of [questionsWanted] are done; the request now running is expected to bring
+ * that to [questionsExpectedAfterPart]. [status] is a human-readable line about what's happening
+ * (which part is being written, or a retry countdown when the provider is busy).
+ */
+data class AiProgress(
+    val questionsReady: Int,
+    val questionsWanted: Int,
+    val questionsExpectedAfterPart: Int,
+    val status: String
+)
 
 /**
  * Talks to whichever OpenAI-compatible "chat completions" endpoint this build was configured with
@@ -34,10 +51,10 @@ object AiQuestionClient {
     private const val PER_CHUNK_CAP = 12
 
     /** Tries per model for temporary failures (overload, rate limit, network) before moving on. */
-    private const val ATTEMPTS_PER_MODEL = 3
+    private const val ATTEMPTS_PER_MODEL = 4
 
     /** Longest single wait between retries, even if the provider asks for more. */
-    private const val MAX_RETRY_DELAY_MS = 20_000L
+    private const val MAX_RETRY_DELAY_SECONDS = 20L
 
     /** HTTP codes that mean "try again shortly": rate limited, overloaded, or a server hiccup. */
     private val TEMPORARY_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
@@ -62,7 +79,8 @@ object AiQuestionClient {
         settings: AiSettings,
         sourceText: String,
         mcqCount: Int,
-        shortAnswerCount: Int
+        shortAnswerCount: Int,
+        onProgress: (AiProgress) -> Unit = {}
     ): GeneratedQuiz {
         if (!settings.isConfigured) throw AiGenerationException.NotConfigured()
         if (sourceText.isBlank() || (mcqCount <= 0 && shortAnswerCount <= 0)) {
@@ -74,8 +92,13 @@ object AiQuestionClient {
         val shorts = mutableListOf<ShortAnswerQuestion>()
         // Index into settings.models of the model that last worked, so later chunks start there.
         var modelIndex = 0
+        val wanted = mcqCount + shortAnswerCount
+        // Each request asks for at most PER_CHUNK_CAP of each type, so this is how many requests
+        // the quiz should take if every one of them delivers in full.
+        val estimatedParts = ((maxOf(mcqCount, shortAnswerCount) + PER_CHUNK_CAP - 1) / PER_CHUNK_CAP)
+            .coerceIn(1, chunks.size)
 
-        for (chunk in chunks) {
+        for ((chunkIndex, chunk) in chunks.withIndex()) {
             val remainingMcq = mcqCount - mcqs.size
             val remainingShort = shortAnswerCount - shorts.size
             if (remainingMcq <= 0 && remainingShort <= 0) break
@@ -83,8 +106,16 @@ object AiQuestionClient {
             val wantMcq = remainingMcq.coerceIn(0, PER_CHUNK_CAP)
             val wantShort = remainingShort.coerceIn(0, PER_CHUNK_CAP)
 
+            val part = chunkIndex + 1
+            val parts = maxOf(estimatedParts, part)
+            val ready = mcqs.size + shorts.size
+            val partLabel = if (parts > 1) " (part $part of $parts)" else ""
+            val report: (String) -> Unit = { status ->
+                onProgress(AiProgress(ready, wanted, (ready + wantMcq + wantShort).coerceAtMost(wanted), status))
+            }
+
             val result = try {
-                callWithRetries(settings, modelIndex, chunk, wantMcq, wantShort)
+                callWithRetries(settings, modelIndex, chunk, wantMcq, wantShort, partLabel, report)
                     .also { modelIndex = it.first }
                     .second
             } catch (e: AiGenerationException) {
@@ -138,12 +169,22 @@ object AiQuestionClient {
         firstModelIndex: Int,
         sourceChunk: String,
         mcqWanted: Int,
-        shortWanted: Int
+        shortWanted: Int,
+        partLabel: String,
+        report: (String) -> Unit
     ): Pair<Int, ChunkResult> {
         var lastError: AiGenerationException? = null
         for (modelIndex in firstModelIndex until settings.models.size) {
             val model = settings.models[modelIndex]
+            val switched = modelIndex != firstModelIndex
             for (attempt in 1..ATTEMPTS_PER_MODEL) {
+                report(
+                    buildString {
+                        append("Writing questions with AI$partLabel…")
+                        if (switched) append("\nUsing backup model $model.")
+                        if (attempt > 1) append("\nAttempt $attempt of $ATTEMPTS_PER_MODEL.")
+                    }
+                )
                 try {
                     return modelIndex to callChunk(settings, model, sourceChunk, mcqWanted, shortWanted)
                 } catch (e: AiGenerationException) {
@@ -160,9 +201,23 @@ object AiQuestionClient {
                     if (tryNextModel) break
                     if (!temporary) throw e
                     if (attempt < ATTEMPTS_PER_MODEL) {
-                        val backoffMs = 2_000L shl (attempt - 1) // 2s, 4s
-                        val askedMs = (e as? AiGenerationException.Http)?.retryAfterSeconds?.times(1_000)
-                        delay((askedMs ?: backoffMs).coerceAtMost(MAX_RETRY_DELAY_MS))
+                        val backoffSeconds = 3L shl (attempt - 1) // 3s, 6s, 12s
+                        val askedSeconds = (e as? AiGenerationException.Http)?.retryAfterSeconds
+                        val waitSeconds = (askedSeconds ?: backoffSeconds).coerceIn(1, MAX_RETRY_DELAY_SECONDS)
+                        val why = when (e) {
+                            is AiGenerationException.Http -> when (e.code) {
+                                429 -> "The AI provider is rate-limiting requests (HTTP 429)."
+                                503 -> "The AI model is overloaded right now (HTTP 503)."
+                                else -> "The AI provider had a hiccup (HTTP ${e.code})."
+                            }
+                            is AiGenerationException.Network -> "Couldn't reach the AI provider."
+                            else -> "The AI's reply was garbled."
+                        }
+                        // Count down one second at a time so the user can see it's still alive.
+                        for (left in waitSeconds downTo 1) {
+                            report("$why\nTrying again in $left s$partLabel (attempt ${attempt + 1} of $ATTEMPTS_PER_MODEL)…")
+                            delay(1_000)
+                        }
                     }
                 }
             }
@@ -176,7 +231,7 @@ object AiQuestionClient {
         sourceChunk: String,
         mcqWanted: Int,
         shortWanted: Int
-    ): ChunkResult = withContext(Dispatchers.IO) {
+    ): ChunkResult {
         val messages = JSONArray().apply {
             put(JSONObject().put("role", "system").put("content", AiPromptBuilder.systemPrompt))
             put(
@@ -197,23 +252,46 @@ object AiQuestionClient {
             .post(requestJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
-        val responseBody = try {
-            httpClient.newCall(request).execute().use { response ->
-                val text = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()
-                    throw AiGenerationException.Http(response.code, text.take(300), retryAfter)
-                }
-                text
-            }
+        val (code, responseBody, retryAfter) = try {
+            httpClient.newCall(request).await()
         } catch (e: IOException) {
             throw AiGenerationException.Network(e)
         }
+        if (code !in 200..299) throw AiGenerationException.Http(code, responseBody.take(300), retryAfter)
 
         val content = extractMessageContent(responseBody)
             ?: throw AiGenerationException.Parsing(responseBody.take(300))
 
-        parseQuestionsJson(content, mcqWanted, shortWanted)
+        return parseQuestionsJson(content, mcqWanted, shortWanted)
+    }
+
+    /**
+     * Runs the call on OkHttp's own threads and suspends until it finishes. Unlike a blocking
+     * execute(), cancelling the coroutine (the user tapping "Stop") cancels the HTTP request too.
+     * Returns the status code, body text and Retry-After seconds.
+     */
+    private suspend fun Call.await(): Triple<Int, String, Long?> = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val result = response.use {
+                        Triple(
+                            it.code,
+                            it.body?.string().orEmpty(),
+                            it.header("Retry-After")?.trim()?.toLongOrNull()
+                        )
+                    }
+                    if (cont.isActive) cont.resume(result)
+                } catch (e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+            }
+        })
     }
 
     private fun extractMessageContent(responseBody: String): String? = runCatching {

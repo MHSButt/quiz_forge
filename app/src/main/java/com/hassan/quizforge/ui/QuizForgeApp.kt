@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -24,12 +25,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hassan.quizforge.model.GeneratedQuiz
+import com.hassan.quizforge.ai.AiSettings
+import com.hassan.quizforge.ui.components.LoadingOverlay
 import com.hassan.quizforge.ui.screens.ConfigureScreen
 import com.hassan.quizforge.ui.screens.HomeScreen
 import com.hassan.quizforge.ui.screens.QuizScreen
 import com.hassan.quizforge.util.ExportFormat
 import com.hassan.quizforge.util.HtmlQuizExporter
 import com.hassan.quizforge.util.PdfQuizExporter
+import com.hassan.quizforge.viewmodel.AI_STOPPED_REASON
 import com.hassan.quizforge.viewmodel.QuizViewModel
 import com.hassan.quizforge.viewmodel.UiState
 import kotlinx.coroutines.Dispatchers
@@ -86,7 +90,7 @@ fun QuizForgeApp(viewModel: QuizViewModel = viewModel()) {
 
     val screenKind = when (state) {
         is UiState.Success -> ScreenKind.QUIZ
-        is UiState.ReadyToConfigure -> ScreenKind.CONFIGURE
+        is UiState.ReadyToConfigure, is UiState.Generating -> ScreenKind.CONFIGURE
         else -> ScreenKind.HOME
     }
 
@@ -101,8 +105,13 @@ fun QuizForgeApp(viewModel: QuizViewModel = viewModel()) {
     if (state is UiState.Success) {
         lastQuiz = state.quiz
         lastQuizNotice = state.aiFailureReason?.let { reason ->
-            "AI question generation didn't work, so these questions were generated offline " +
-                "instead (fill-in-the-blank style).\n\nReason: ${reason.take(300)}"
+            if (reason == AI_STOPPED_REASON) {
+                "You stopped AI generation, so these questions were generated offline " +
+                    "(fill-in-the-blank style)."
+            } else {
+                "AI question generation didn't work, so these questions were generated offline " +
+                    "instead (fill-in-the-blank style).\n\nReason: ${reason.take(300)}"
+            }
         }
     }
 
@@ -135,25 +144,45 @@ fun QuizForgeApp(viewModel: QuizViewModel = viewModel()) {
                                 ExportFormat.PDF -> savePdfLauncher.launch(fileName)
                             }
                         },
-                        notice = lastQuizNotice
+                        notice = lastQuizNotice,
+                        noticeActionLabel = "Try AI again",
+                        onNoticeAction = { viewModel.regenerateLast(context) }
                     )
                 }
 
                 ScreenKind.CONFIGURE -> lastConfigure?.let { configure ->
-                    ConfigureScreen(
-                        fileName = configure.fileName,
-                        isPdf = configure.isPdf,
-                        totalUnits = configure.totalUnits,
-                        chapters = configure.chapters,
-                        initialMcqCount = viewModel.mcqCount,
-                        initialShortAnswerCount = viewModel.shortAnswerCount,
-                        onBack = viewModel::reset,
-                        onGenerate = { selection, mcq, short ->
-                            viewModel.mcqCount = mcq
-                            viewModel.shortAnswerCount = short
-                            viewModel.generateQuiz(context, selection, mcq, short)
+                    Box {
+                        ConfigureScreen(
+                            fileName = configure.fileName,
+                            isPdf = configure.isPdf,
+                            totalUnits = configure.totalUnits,
+                            chapters = configure.chapters,
+                            initialMcqCount = viewModel.mcqCount,
+                            initialShortAnswerCount = viewModel.shortAnswerCount,
+                            onBack = viewModel::reset,
+                            onGenerate = { selection, mcq, short ->
+                                viewModel.mcqCount = mcq
+                                viewModel.shortAnswerCount = short
+                                viewModel.generateQuiz(context, selection, mcq, short)
+                            }
+                        )
+                        // Read `state` directly (not a snapshot): the overlay should vanish as soon
+                        // as generation ends, while the screen itself slides out.
+                        val generating = state as? UiState.Generating
+                        if (generating != null) {
+                            LoadingOverlay(
+                                title = if (AiSettings.fromBuild.isConfigured) {
+                                    "Generating your quiz with AI"
+                                } else {
+                                    "Generating your quiz"
+                                },
+                                message = generating.message,
+                                progress = generating.progress,
+                                actionLabel = if (generating.canStopAi) "Stop - use offline questions" else null,
+                                onAction = viewModel::stopAiGeneration
+                            )
                         }
-                    )
+                    }
                 }
 
                 ScreenKind.HOME -> HomeScreen(

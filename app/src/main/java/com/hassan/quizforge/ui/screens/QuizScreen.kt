@@ -70,7 +70,10 @@ fun QuizScreen(
     onBack: () -> Unit,
     onExport: (ExportFormat) -> Unit,
     // Shown above the tabs, e.g. when AI generation failed and the offline generator was used.
-    notice: String? = null
+    notice: String? = null,
+    /** Optional button under the notice, e.g. "Try AI again". */
+    noticeActionLabel: String? = null,
+    onNoticeAction: (() -> Unit)? = null
 ) {
     // Progress is derived from sets of question ids rather than incremented counters, so it can't
     // drift from what the cards show: answering, switching tabs, coming back, or rotating the
@@ -166,6 +169,14 @@ fun QuizScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
+                    }
+                    if (noticeActionLabel != null && onNoticeAction != null) {
+                        TextButton(
+                            onClick = onNoticeAction,
+                            modifier = Modifier.align(Alignment.End).padding(end = 4.dp, bottom = 4.dp)
+                        ) {
+                            Text(noticeActionLabel)
+                        }
                     }
                 }
             }

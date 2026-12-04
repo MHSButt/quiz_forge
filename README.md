@@ -160,6 +160,11 @@ the network drops - are retried automatically a few times with short waits; if t
 isn't answering, or doesn't exist (404), the next model in the list is tried before falling back
 to offline questions.
 
+While a quiz is being generated, a progress card shows the percentage, how many questions are
+ready, and a countdown whenever the AI is busy and a retry is pending. A **Stop - use offline
+questions** button ends the wait at any time, and if a quiz fell back to offline questions its
+notice has a **Try AI again** button.
+
 - **GitHub Actions build:** add them as repository secrets (repo **Settings -> Secrets and
   variables -> Actions -> New repository secret**). The workflow passes them to Gradle.
 - **Local build:** set them as environment variables, or pass `-PAI_API_KEY=...` to Gradle, or

@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hassan.quizforge.ai.AiProgress
 import com.hassan.quizforge.ai.AiQuestionClient
 import com.hassan.quizforge.ai.AiSettings
 import com.hassan.quizforge.extraction.ChapterDetector
@@ -24,7 +25,13 @@ import com.hassan.quizforge.extraction.UnsupportedFileTypeException
 import com.hassan.quizforge.model.DocumentChapter
 import com.hassan.quizforge.model.GeneratedQuiz
 import com.hassan.quizforge.nlp.QuestionGenerator
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -58,6 +65,16 @@ sealed interface UiState {
         val chapters: List<DocumentChapter>
     ) : UiState
     /**
+     * Phase 2 is running: shown as an overlay on top of the Configure screen. [progress] is 0..1
+     * (null = spinner). [canStopAi]: AI requests are in flight and the user may stop them and
+     * take offline questions instead.
+     */
+    data class Generating(
+        val message: String,
+        val progress: Float?,
+        val canStopAi: Boolean = false
+    ) : UiState
+    /**
      * [aiFailureReason]: non-null when AI mode was on but failed, so the offline generator was
      * used instead. Holds the error so the user (and developer) can see what went wrong.
      */
@@ -81,6 +98,24 @@ class QuizViewModel : ViewModel() {
     private var pendingFileName: String = ""
     private var pendingPdfPages: List<String>? = null
     private var pendingDocxParagraphs: List<DocxParagraph>? = null
+    // The Configure screen's data and the last generate request, kept so the quiz screen can
+    // ask for the same quiz again with AI after a failure.
+    private var configureState: UiState.ReadyToConfigure? = null
+    private var lastSelection: SelectionMode? = null
+    private var lastMcq = 0
+    private var lastShort = 0
+
+    /** The AI part of the current generation, so [stopAiGeneration] can cancel it. */
+    @Volatile
+    private var aiJob: Job? = null
+    @Volatile
+    private var aiStopRequested = false
+
+    /** Cancels the AI requests now running; the quiz is then generated offline instead. */
+    fun stopAiGeneration() {
+        aiStopRequested = true
+        aiJob?.cancel()
+    }
 
     /** Set from the UI thread when the user skips the scanned-page chapter search. */
     @Volatile
@@ -152,7 +187,7 @@ class QuizViewModel : ViewModel() {
             }
 
             uiState = result.fold(
-                onSuccess = { it },
+                onSuccess = { it.also { ready -> configureState = ready } },
                 onFailure = { error ->
                     UiState.Error(error.message ?: "Something went wrong while reading the document.")
                 }
@@ -169,15 +204,16 @@ class QuizViewModel : ViewModel() {
     fun generateQuiz(context: Context, selection: SelectionMode, requestedMcq: Int, requestedShort: Int) {
         val appContext = context.applicationContext
         val fileName = pendingFileName
-        val chapters = (uiState as? UiState.ReadyToConfigure)?.chapters.orEmpty()
+        val chapters = configureState?.chapters.orEmpty()
         val mcq = requestedMcq.coerceIn(0, MAX_QUESTIONS_PER_TYPE)
         val short = requestedShort.coerceIn(0, MAX_QUESTIONS_PER_TYPE)
+        lastSelection = selection
+        lastMcq = mcq
+        lastShort = short
 
         val aiSettings = AiSettings.fromBuild
 
-        uiState = UiState.Loading(
-            if (aiSettings.isConfigured) "Generating questions with AI…" else "Generating questions…"
-        )
+        uiState = UiState.Generating("Getting the selected pages ready…", progress = 0f)
         viewModelScope.launch {
             val result = withContext(Dispatchers.Default) {
                 runCatching {
@@ -194,14 +230,20 @@ class QuizViewModel : ViewModel() {
 
                     var aiFailureReason: String? = null
                     val quiz = if (aiSettings.isConfigured) {
-                        runCatching { AiQuestionClient.generate(aiSettings, rawText, mcq, short) }
-                            .getOrElse { error ->
-                                aiFailureReason = error.message ?: error.javaClass.simpleName
-                                QuestionGenerator().generate(rawText, mcq, short)
+                        generateWithAi(aiSettings, rawText, mcq, short).getOrElse { error ->
+                            aiFailureReason = if (error is AiStoppedByUser) {
+                                AI_STOPPED_REASON
+                            } else {
+                                error.message ?: error.javaClass.simpleName
                             }
+                            uiState = UiState.Generating("Generating questions offline…", progress = 0.95f)
+                            QuestionGenerator().generate(rawText, mcq, short)
+                        }
                     } else {
+                        uiState = UiState.Generating("Generating questions…", progress = 0.5f)
                         QuestionGenerator().generate(rawText, mcq, short)
                     }
+                    uiState = UiState.Generating("Done!", progress = 1f)
 
                     quiz.copy(sourceFileName = fileName) to aiFailureReason
                 }
@@ -213,6 +255,77 @@ class QuizViewModel : ViewModel() {
                     UiState.Error(error.message ?: "Something went wrong while generating the quiz.")
                 }
             )
+        }
+    }
+
+    /** Runs the same selection and question counts as last time again (e.g. "Try AI again"). */
+    fun regenerateLast(context: Context) {
+        val selection = lastSelection ?: return
+        if (pendingPdfPages == null && pendingDocxParagraphs == null) return
+        generateQuiz(context, selection, lastMcq, lastShort)
+    }
+
+    private class AiStoppedByUser : Exception("Stopped by the user")
+
+    /**
+     * Calls the AI client while keeping the progress bar moving. A single request can take
+     * a minute, so between the client's reports the bar creeps from the questions already done
+     * towards what the running request should deliver (never quite reaching it), and the
+     * message shows how long the current step has been running.
+     */
+    private suspend fun generateWithAi(
+        settings: AiSettings,
+        text: String,
+        mcq: Int,
+        short: Int
+    ): Result<GeneratedQuiz> = coroutineScope {
+        aiStopRequested = false
+        var latest: AiProgress? = null
+        var latestAt = System.currentTimeMillis()
+        var shown = 0f
+
+        val ticker = launch {
+            while (isActive) {
+                val p = latest
+                if (p != null && p.questionsWanted > 0) {
+                    val from = p.questionsReady.toFloat() / p.questionsWanted
+                    val to = p.questionsExpectedAfterPart.toFloat() / p.questionsWanted
+                    val elapsedS = (System.currentTimeMillis() - latestAt) / 1000f
+                    // Eases towards 90% of the way to `to`; about halfway after 20 s.
+                    val eased = from + (to - from) * 0.9f * (elapsedS / (elapsedS + 20f))
+                    shown = maxOf(shown, eased).coerceAtMost(0.99f)
+                    val counter = "${p.questionsReady} of ${p.questionsWanted} questions ready"
+                    val waited = if (elapsedS >= 5 && !p.status.contains("Trying again")) {
+                        " · ${elapsedS.toInt()} s"
+                    } else ""
+                    uiState = UiState.Generating(
+                        message = "${p.status}\n$counter$waited",
+                        progress = shown,
+                        canStopAi = true
+                    )
+                }
+                delay(500)
+            }
+        }
+
+        val request = async {
+            runCatching {
+                AiQuestionClient.generate(settings, text, mcq, short) { progress ->
+                    if (progress.status != latest?.status) latestAt = System.currentTimeMillis()
+                    latest = progress
+                }
+            }
+        }
+        aiJob = request
+        try {
+            if (aiStopRequested) request.cancel()
+            request.await()
+        } catch (e: CancellationException) {
+            if (!aiStopRequested) throw e
+            Result.failure(AiStoppedByUser())
+        } finally {
+            aiJob = null
+            ticker.cancel()
         }
     }
 
@@ -268,8 +381,9 @@ class QuizViewModel : ViewModel() {
         }
 
         onOcrUsed()
-        uiState = UiState.Loading(
-            if (scannedAmongSelected.size == selectedIndices.size) {
+        uiState = UiState.Generating(
+            progress = 0f,
+            message = if (scannedAmongSelected.size == selectedIndices.size) {
                 "This looks like a scanned PDF - running on-device text recognition…"
             } else {
                 "Running on-device text recognition on ${scannedAmongSelected.size} " +
@@ -278,7 +392,7 @@ class QuizViewModel : ViewModel() {
         )
 
         val ocrResults = OcrTextExtractor.extractPages(context, uri, scannedAmongSelected) { done, total ->
-            uiState = UiState.Loading(
+            uiState = UiState.Generating(
                 "Running on-device text recognition - page $done of $total…",
                 progress = done.toFloat() / total
             )
@@ -328,5 +442,11 @@ class QuizViewModel : ViewModel() {
         pendingFileName = ""
         pendingPdfPages = null
         pendingDocxParagraphs = null
+        configureState = null
+        lastSelection = null
     }
 }
+
+/** [UiState.Success.aiFailureReason] when the user tapped "Stop" during AI generation. */
+const val AI_STOPPED_REASON = "You stopped AI generation."
+
