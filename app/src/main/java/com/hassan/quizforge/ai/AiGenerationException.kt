@@ -8,7 +8,8 @@ sealed class AiGenerationException(message: String) : Exception(message) {
     class Network(cause: Throwable) :
         AiGenerationException("Couldn't reach the AI provider: ${cause.message ?: cause.javaClass.simpleName}")
 
-    class Http(val code: Int, snippet: String) :
+    /** [retryAfterSeconds]: the provider's Retry-After header, when it sent one. */
+    class Http(val code: Int, snippet: String, val retryAfterSeconds: Long? = null) :
         AiGenerationException("The AI provider returned an error (HTTP $code): $snippet")
 
     class Parsing(snippet: String) :

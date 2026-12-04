@@ -14,17 +14,21 @@ import com.hassan.quizforge.BuildConfig
 data class AiSettings(
     val baseUrl: String,
     val apiKey: String,
-    val model: String
+    /**
+     * Models to use, in order of preference. AI_MODEL may list several, comma-separated
+     * (e.g. "model-a,model-b"): if the first one is overloaded or unavailable, the next is tried.
+     */
+    val models: List<String>
 ) {
     val isConfigured: Boolean
-        get() = baseUrl.isNotBlank() && apiKey.isNotBlank() && model.isNotBlank()
+        get() = baseUrl.isNotBlank() && apiKey.isNotBlank() && models.isNotEmpty()
 
     companion object {
         /** The configuration this APK was built with. */
         val fromBuild: AiSettings = AiSettings(
             baseUrl = BuildConfig.AI_BASE_URL,
             apiKey = BuildConfig.AI_API_KEY,
-            model = BuildConfig.AI_MODEL
+            models = BuildConfig.AI_MODEL.split(',').map { it.trim() }.filter { it.isNotEmpty() }
         )
     }
 }

@@ -154,6 +154,12 @@ are never committed to git:
 | `AI_BASE_URL` | No | `https://generativelanguage.googleapis.com/v1beta/openai` |
 | `AI_MODEL` | No | `gemini-3.5-flash-lite` |
 
+`AI_MODEL` can list several models, comma-separated and in order of preference (for example
+`model-a,model-b`). Temporary errors - the model is overloaded (HTTP 503), rate limited (429) or
+the network drops - are retried automatically a few times with short waits; if the model still
+isn't answering, or doesn't exist (404), the next model in the list is tried before falling back
+to offline questions.
+
 - **GitHub Actions build:** add them as repository secrets (repo **Settings -> Secrets and
   variables -> Actions -> New repository secret**). The workflow passes them to Gradle.
 - **Local build:** set them as environment variables, or pass `-PAI_API_KEY=...` to Gradle, or

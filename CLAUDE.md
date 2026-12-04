@@ -27,7 +27,10 @@ short-answer questions. See README.md for the full user-facing description.
   `build-apk.yml`) or Gradle properties. No key = AI off, fully offline. Generic OpenAI-compatible
   `/chat/completions` client (OkHttp + org.json); default Gemini base URL and model
   `gemini-3.5-flash-lite`. Large selections are chunked. Any failure falls back to the offline
-  generator and the quiz screen shows a notice. Never commit a key to the repo.
+  generator and the quiz screen shows a notice with the error. `AI_MODEL` may be a comma-separated
+  list: 408/429/5xx/network errors are retried 3x per model with backoff (Retry-After honoured,
+  max 20 s), 404 skips to the next model, and a later chunk failing keeps earlier chunks' questions.
+  Never commit a key to the repo.
 - `viewmodel/QuizViewModel.kt` - two-phase flow: read+detect, then select+generate.
 - `ui/` - Home, Configure, Quiz screens; `QuizForgeApp.kt`
   animates between them with AnimatedContent. Theme: fixed indigo/teal/amber palette;

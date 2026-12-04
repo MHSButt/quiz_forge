@@ -6,6 +6,7 @@ import com.hassan.quizforge.model.ShortAnswerQuestion
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -31,6 +32,15 @@ object AiQuestionClient {
 
     /** Cap how much one single request is asked to produce, so each call stays fast. */
     private const val PER_CHUNK_CAP = 12
+
+    /** Tries per model for temporary failures (overload, rate limit, network) before moving on. */
+    private const val ATTEMPTS_PER_MODEL = 3
+
+    /** Longest single wait between retries, even if the provider asks for more. */
+    private const val MAX_RETRY_DELAY_MS = 20_000L
+
+    /** HTTP codes that mean "try again shortly": rate limited, overloaded, or a server hiccup. */
+    private val TEMPORARY_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -62,6 +72,8 @@ object AiQuestionClient {
         val chunks = chunkText(sourceText, CHUNK_CHAR_BUDGET).take(MAX_CHUNKS)
         val mcqs = mutableListOf<McqQuestion>()
         val shorts = mutableListOf<ShortAnswerQuestion>()
+        // Index into settings.models of the model that last worked, so later chunks start there.
+        var modelIndex = 0
 
         for (chunk in chunks) {
             val remainingMcq = mcqCount - mcqs.size
@@ -71,7 +83,16 @@ object AiQuestionClient {
             val wantMcq = remainingMcq.coerceIn(0, PER_CHUNK_CAP)
             val wantShort = remainingShort.coerceIn(0, PER_CHUNK_CAP)
 
-            val result = callChunk(settings, chunk, wantMcq, wantShort)
+            val result = try {
+                callWithRetries(settings, modelIndex, chunk, wantMcq, wantShort)
+                    .also { modelIndex = it.first }
+                    .second
+            } catch (e: AiGenerationException) {
+                // A later chunk failing shouldn't throw away questions already written for
+                // earlier ones: return a shorter AI quiz rather than none at all.
+                if (mcqs.isNotEmpty() || shorts.isNotEmpty()) break
+                throw e
+            }
 
             for (raw in result.mcqs) {
                 if (mcqs.size >= mcqCount) break
@@ -107,8 +128,51 @@ object AiQuestionClient {
         return GeneratedQuiz(sourceFileName = "", mcqs = mcqs, shortAnswers = shorts)
     }
 
+    /**
+     * Calls the provider for one chunk, retrying temporary failures (overloaded model, rate
+     * limit, network blip) with growing waits, then moving on to the next model in
+     * [AiSettings.models]. Returns the index of the model that answered, and its result.
+     */
+    private suspend fun callWithRetries(
+        settings: AiSettings,
+        firstModelIndex: Int,
+        sourceChunk: String,
+        mcqWanted: Int,
+        shortWanted: Int
+    ): Pair<Int, ChunkResult> {
+        var lastError: AiGenerationException? = null
+        for (modelIndex in firstModelIndex until settings.models.size) {
+            val model = settings.models[modelIndex]
+            for (attempt in 1..ATTEMPTS_PER_MODEL) {
+                try {
+                    return modelIndex to callChunk(settings, model, sourceChunk, mcqWanted, shortWanted)
+                } catch (e: AiGenerationException) {
+                    lastError = e
+                    val temporary = when (e) {
+                        is AiGenerationException.Http -> e.code in TEMPORARY_HTTP_CODES
+                        is AiGenerationException.Network -> true
+                        // A malformed reply is often a one-off; one more try is worth it.
+                        is AiGenerationException.Parsing -> attempt == 1
+                        else -> false
+                    }
+                    // 404: this model name doesn't exist (any more) - go straight to the next one.
+                    val tryNextModel = e is AiGenerationException.Http && e.code == 404
+                    if (tryNextModel) break
+                    if (!temporary) throw e
+                    if (attempt < ATTEMPTS_PER_MODEL) {
+                        val backoffMs = 2_000L shl (attempt - 1) // 2s, 4s
+                        val askedMs = (e as? AiGenerationException.Http)?.retryAfterSeconds?.times(1_000)
+                        delay((askedMs ?: backoffMs).coerceAtMost(MAX_RETRY_DELAY_MS))
+                    }
+                }
+            }
+        }
+        throw lastError ?: AiGenerationException.NotConfigured()
+    }
+
     private suspend fun callChunk(
         settings: AiSettings,
+        model: String,
         sourceChunk: String,
         mcqWanted: Int,
         shortWanted: Int
@@ -121,7 +185,7 @@ object AiQuestionClient {
             )
         }
         val requestJson = JSONObject()
-            .put("model", settings.model)
+            .put("model", model)
             .put("messages", messages)
             .put("temperature", 0.7)
 
@@ -137,7 +201,8 @@ object AiQuestionClient {
             httpClient.newCall(request).execute().use { response ->
                 val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw AiGenerationException.Http(response.code, text.take(300))
+                    val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()
+                    throw AiGenerationException.Http(response.code, text.take(300), retryAfter)
                 }
                 text
             }
