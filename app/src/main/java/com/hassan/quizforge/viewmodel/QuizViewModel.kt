@@ -57,8 +57,11 @@ sealed interface UiState {
         val totalUnits: Int,
         val chapters: List<DocumentChapter>
     ) : UiState
-    /** [fellBackToOffline]: AI mode was on but failed, so the offline generator was used. */
-    data class Success(val quiz: GeneratedQuiz, val fellBackToOffline: Boolean = false) : UiState
+    /**
+     * [aiFailureReason]: non-null when AI mode was on but failed, so the offline generator was
+     * used instead. Holds the error so the user (and developer) can see what went wrong.
+     */
+    data class Success(val quiz: GeneratedQuiz, val aiFailureReason: String? = null) : UiState
     data class Error(val message: String) : UiState
 }
 
@@ -189,23 +192,23 @@ class QuizViewModel : ViewModel() {
 
                     if (rawText.isBlank()) throw EmptyDocumentException(ocrAttempted = usedOcr)
 
-                    var fellBackToOffline = false
+                    var aiFailureReason: String? = null
                     val quiz = if (aiSettings.isConfigured) {
                         runCatching { AiQuestionClient.generate(aiSettings, rawText, mcq, short) }
-                            .getOrElse {
-                                fellBackToOffline = true
+                            .getOrElse { error ->
+                                aiFailureReason = error.message ?: error.javaClass.simpleName
                                 QuestionGenerator().generate(rawText, mcq, short)
                             }
                     } else {
                         QuestionGenerator().generate(rawText, mcq, short)
                     }
 
-                    quiz.copy(sourceFileName = fileName) to fellBackToOffline
+                    quiz.copy(sourceFileName = fileName) to aiFailureReason
                 }
             }
 
             uiState = result.fold(
-                onSuccess = { (quiz, fellBackToOffline) -> UiState.Success(quiz, fellBackToOffline) },
+                onSuccess = { (quiz, aiFailureReason) -> UiState.Success(quiz, aiFailureReason) },
                 onFailure = { error ->
                     UiState.Error(error.message ?: "Something went wrong while generating the quiz.")
                 }

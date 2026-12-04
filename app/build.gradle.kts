@@ -106,6 +106,15 @@ dependencies {
 
     // Offline PDF text extraction. Pure-Kotlin/Java, no network calls, no Google Play Services.
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    constraints {
+        // pdfbox-android 2.0.27.0 (its latest release) pulls in Bouncy Castle 1.72, which has
+        // several published vulnerabilities (fixed by 1.85). PDFBox only uses it for encrypted
+        // PDFs, but there's no reason to ship the old version: force the patched one.
+        val bouncyCastle = "1.87"
+        implementation("org.bouncycastle:bcprov-jdk15to18:$bouncyCastle") { because("CVE fixes; 1.72 is vulnerable") }
+        implementation("org.bouncycastle:bcpkix-jdk15to18:$bouncyCastle") { because("CVE fixes; 1.72 is vulnerable") }
+        implementation("org.bouncycastle:bcutil-jdk15to18:$bouncyCastle") { because("CVE fixes; 1.72 is vulnerable") }
+    }
 
     // Offline OCR for scanned/image-only PDF pages. Pure on-device native Tesseract - no Play
     // Services, no network, no dynamically-downloaded model (that's exactly why this was chosen

@@ -35,10 +35,15 @@ connection the first time it downloads its model) - see "How OCR works" below.
    - **Short-answer questions**: wherever a sentence has a "X is/was Y" shape, a natural
      "What/Who is X?" question with Y as the answer; otherwise a simple fill-in-the-blank
      question.
-5. You can answer the MCQs right in the app (tap an option to see if you got it right) and
-   self-check the short-answer questions against a revealed answer, like flashcards.
-6. You can export the whole generated quiz (questions + answer key) as a `.txt` file via the
-   download icon on the quiz screen.
+5. You can answer the MCQs right in the app (tap an option to see if you got it right, with a
+   short reason why each option is right or wrong in AI mode, and **Try again** on any question)
+   and self-check the short-answer questions against a revealed answer, like flashcards.
+6. The download icon on the quiz screen exports the quiz as either:
+   - **Interactive quiz (.html)** - one self-contained file that opens in any phone or PC
+     browser, works offline, and behaves like the in-app quiz (tap to answer, reasons, try
+     again, score, reveal short answers). Good for sharing with classmates.
+   - **Printable PDF** - questions first, then an answer key with reasons. A PDF can't be
+     interactive, so use the HTML file for that.
 
 ## Chapter and page-range selection
 
@@ -202,7 +207,9 @@ app/src/main/java/com/hassan/quizforge/
     screens/QuizScreen.kt         Tabs for MCQ / short-answer results
     components/                   Individual question cards
     theme/                        Material 3 theme (colors, type)
-  util/ExportFormatter.kt       Formats a GeneratedQuiz as a plain-text study sheet
+  util/ExportFormat.kt          The export choices (HTML, PDF)
+  util/HtmlQuizExporter.kt      Builds the self-contained interactive HTML quiz
+  util/PdfQuizExporter.kt       Builds the printable PDF with Android's built-in PdfDocument
 
 .github/workflows/build-apk.yml  Builds a debug APK on GitHub's servers (see Option C below)
 ```

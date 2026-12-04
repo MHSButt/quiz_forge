@@ -38,7 +38,13 @@ object AiQuestionClient {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private data class RawMcq(val question: String, val options: List<String>, val correctIndex: Int)
+    private data class RawMcq(
+        val question: String,
+        val options: List<String>,
+        val reasons: List<String>,
+        val correctIndex: Int,
+        val explanation: String
+    )
     private data class RawShort(val question: String, val answer: String)
     private data class ChunkResult(val mcqs: List<RawMcq>, val shorts: List<RawShort>)
 
@@ -71,6 +77,11 @@ object AiQuestionClient {
                 if (mcqs.size >= mcqCount) break
                 val order = raw.options.indices.shuffled()
                 val shuffledOptions = order.map { raw.options[it] }
+                val shuffledReasons = if (raw.reasons.size == raw.options.size) {
+                    order.map { raw.reasons[it] }
+                } else {
+                    emptyList()
+                }
                 val newCorrectIndex = order.indexOf(raw.correctIndex)
                 if (newCorrectIndex < 0) continue
                 mcqs += McqQuestion(
@@ -78,7 +89,9 @@ object AiQuestionClient {
                     stem = raw.question,
                     options = shuffledOptions,
                     correctIndex = newCorrectIndex,
-                    sourceSentence = ""
+                    sourceSentence = "",
+                    explanation = raw.explanation,
+                    optionReasons = shuffledReasons
                 )
             }
             for (raw in result.shorts) {
@@ -161,13 +174,20 @@ object AiQuestionClient {
                 val obj = arr.optJSONObject(i) ?: continue
                 val question = obj.optString("question").trim()
                 val optsArr = obj.optJSONArray("options") ?: continue
-                val options = (0 until optsArr.length())
-                    .map { optsArr.optString(it).trim() }
-                    .filter { it.isNotBlank() }
-                if (question.isBlank() || options.size < 2) continue
+                val options = (0 until optsArr.length()).map { optsArr.optString(it).trim() }
+                if (question.isBlank() || looksLikeFillInTheBlank(question)) continue
+                if (options.size < 2 || options.any { it.isBlank() }) continue
+                if (options.map { it.lowercase() }.distinct().size != options.size) continue
                 val correctIndex = obj.optInt("correctIndex", -1)
                 if (correctIndex !in options.indices) continue
-                mcqs += RawMcq(question, options, correctIndex)
+                val reasonsArr = obj.optJSONArray("reasons")
+                val reasons = if (reasonsArr != null && reasonsArr.length() == options.size) {
+                    (0 until reasonsArr.length()).map { reasonsArr.optString(it).trim() }
+                } else {
+                    emptyList()
+                }
+                val explanation = obj.optString("explanation").trim()
+                mcqs += RawMcq(question, options, reasons, correctIndex, explanation)
             }
         }
 
@@ -178,13 +198,17 @@ object AiQuestionClient {
                 val obj = arr.optJSONObject(i) ?: continue
                 val question = obj.optString("question").trim()
                 val answer = obj.optString("answer").trim()
-                if (question.isBlank() || answer.isBlank()) continue
+                if (question.isBlank() || answer.isBlank() || looksLikeFillInTheBlank(question)) continue
                 shorts += RawShort(question, answer)
             }
         }
 
         return ChunkResult(mcqs, shorts)
     }
+
+    /** Rejects cloze-style questions even if the model ignores the prompt's rule against them. */
+    private fun looksLikeFillInTheBlank(question: String): Boolean =
+        question.contains("__") || question.contains("…") || question.contains("...")
 
     /** Strips a ```json ... ``` (or plain ``` ... ```) fence some models wrap their output in. */
     private fun stripToJsonObject(raw: String): String {

@@ -8,14 +8,22 @@ package com.hassan.quizforge.model
  * @param correctIndex index into [options] of the correct answer.
  * @param sourceSentence the original sentence this question was derived from (shown as context
  *   / for debugging, not required by the UI but handy if you want to display "source" text).
+ * @param explanation why the correct answer is correct. Empty for offline-generated questions,
+ *   which show [sourceSentence] instead.
+ * @param optionReasons one short reason per entry in [options] (same order) saying why that
+ *   option is right or wrong. Empty when not available (offline generator).
  */
 data class McqQuestion(
     val id: Int,
     val stem: String,
     val options: List<String>,
     val correctIndex: Int,
-    val sourceSentence: String
+    val sourceSentence: String,
+    val explanation: String = "",
+    val optionReasons: List<String> = emptyList()
 ) {
+    fun reasonFor(optionIndex: Int): String = optionReasons.getOrNull(optionIndex).orEmpty()
+
     val correctAnswer: String get() = options[correctIndex]
 }
 

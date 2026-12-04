@@ -29,6 +29,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +46,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import com.hassan.quizforge.util.ExportFormat
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -64,7 +68,7 @@ import com.hassan.quizforge.ui.components.ShortAnswerQuestionCard
 fun QuizScreen(
     quiz: GeneratedQuiz,
     onBack: () -> Unit,
-    onExport: () -> Unit,
+    onExport: (ExportFormat) -> Unit,
     // Shown above the tabs, e.g. when AI generation failed and the offline generator was used.
     notice: String? = null
 ) {
@@ -79,6 +83,7 @@ fun QuizScreen(
     // Bumped by "Start over" so the short-answer cards also clear what was typed into them.
     var attempt by rememberSaveable(quiz) { mutableIntStateOf(0) }
     var confirmRestart by rememberSaveable { mutableStateOf(false) }
+    var exportMenuOpen by remember { mutableStateOf(false) }
 
     val correctById = quiz.mcqs.associate { it.id to it.correctIndex }
     val mcqCorrect = mcqSelections.count { (id, option) -> correctById[id] == option }
@@ -115,8 +120,21 @@ fun QuizScreen(
                             Icon(Icons.Filled.Refresh, contentDescription = "Start over")
                         }
                     }
-                    IconButton(onClick = onExport) {
-                        Icon(Icons.Filled.Download, contentDescription = "Export as text file")
+                    Box {
+                        IconButton(onClick = { exportMenuOpen = true }) {
+                            Icon(Icons.Filled.Download, contentDescription = "Download quiz")
+                        }
+                        DropdownMenu(expanded = exportMenuOpen, onDismissRequest = { exportMenuOpen = false }) {
+                            ExportFormat.entries.forEach { format ->
+                                DropdownMenuItem(
+                                    text = { Text(format.label) },
+                                    onClick = {
+                                        exportMenuOpen = false
+                                        onExport(format)
+                                    }
+                                )
+                            }
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -214,7 +232,8 @@ fun QuizScreen(
                                     if (question.id !in mcqSelections) {
                                         mcqSelections = mcqSelections + (question.id to option)
                                     }
-                                }
+                                },
+                                onRetry = { mcqSelections = mcqSelections - question.id }
                             )
                         }
                         if (mcqSelections.size == quiz.mcqs.size) {

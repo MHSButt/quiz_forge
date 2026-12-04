@@ -1,5 +1,7 @@
 package com.hassan.quizforge.ui
 
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -16,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -24,9 +27,14 @@ import com.hassan.quizforge.model.GeneratedQuiz
 import com.hassan.quizforge.ui.screens.ConfigureScreen
 import com.hassan.quizforge.ui.screens.HomeScreen
 import com.hassan.quizforge.ui.screens.QuizScreen
-import com.hassan.quizforge.util.ExportFormatter
+import com.hassan.quizforge.util.ExportFormat
+import com.hassan.quizforge.util.HtmlQuizExporter
+import com.hassan.quizforge.util.PdfQuizExporter
 import com.hassan.quizforge.viewmodel.QuizViewModel
 import com.hassan.quizforge.viewmodel.UiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val PDF_MIME = "application/pdf"
 private const val DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -38,23 +46,43 @@ private enum class ScreenKind { HOME, CONFIGURE, QUIZ }
 fun QuizForgeApp(viewModel: QuizViewModel = viewModel()) {
     val context = LocalContext.current
     val state = viewModel.uiState
-    var pendingExportText by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    // The quiz waiting to be written once the user has picked where to save it.
+    var pendingExport by remember { mutableStateOf<GeneratedQuiz?>(null) }
+
+    fun writeExport(uri: Uri?, format: ExportFormat) {
+        val quiz = pendingExport
+        pendingExport = null
+        if (uri == null || quiz == null) return
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        when (format) {
+                            ExportFormat.HTML -> out.write(HtmlQuizExporter.build(quiz).toByteArray())
+                            ExportFormat.PDF -> PdfQuizExporter.write(quiz, out)
+                        }
+                    } ?: error("Couldn't open the file for writing")
+                }.isSuccess
+            }
+            Toast.makeText(
+                context,
+                if (ok) "Quiz saved" else "Couldn't save the quiz",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let { viewModel.processDocument(context, it) } }
 
-    val createDocumentLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/plain")
-    ) { uri ->
-        val text = pendingExportText
-        if (uri != null && text != null) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
-            }
-        }
-        pendingExportText = null
-    }
+    val saveHtmlLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(ExportFormat.HTML.mimeType)
+    ) { uri -> writeExport(uri, ExportFormat.HTML) }
+    val savePdfLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(ExportFormat.PDF.mimeType)
+    ) { uri -> writeExport(uri, ExportFormat.PDF) }
 
     val screenKind = when (state) {
         is UiState.Success -> ScreenKind.QUIZ
@@ -72,10 +100,9 @@ fun QuizForgeApp(viewModel: QuizViewModel = viewModel()) {
     if (state is UiState.ReadyToConfigure) lastConfigure = state
     if (state is UiState.Success) {
         lastQuiz = state.quiz
-        lastQuizNotice = if (state.fellBackToOffline) {
-            "AI question generation didn't work this time, so these questions were generated offline instead."
-        } else {
-            null
+        lastQuizNotice = state.aiFailureReason?.let { reason ->
+            "AI question generation didn't work, so these questions were generated offline " +
+                "instead (fill-in-the-blank style).\n\nReason: ${reason.take(300)}"
         }
     }
 
@@ -99,10 +126,14 @@ fun QuizForgeApp(viewModel: QuizViewModel = viewModel()) {
                     QuizScreen(
                         quiz = quiz,
                         onBack = viewModel::reset,
-                        onExport = {
-                            pendingExportText = ExportFormatter.format(quiz)
+                        onExport = { format ->
+                            pendingExport = quiz
                             val baseName = quiz.sourceFileName.substringBeforeLast('.').ifBlank { "document" }
-                            createDocumentLauncher.launch("quiz_$baseName.txt")
+                            val fileName = "quiz_$baseName.${format.extension}"
+                            when (format) {
+                                ExportFormat.HTML -> saveHtmlLauncher.launch(fileName)
+                                ExportFormat.PDF -> savePdfLauncher.launch(fileName)
+                            }
                         },
                         notice = lastQuizNotice
                     )

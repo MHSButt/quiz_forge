@@ -20,11 +20,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -50,7 +52,9 @@ fun McqQuestionCard(
     // The chosen option index (-1 = not answered yet). Owned by QuizScreen rather than this card,
     // so the answer survives switching tabs/rotation and always agrees with the progress bar.
     selected: Int,
-    onSelect: (Int) -> Unit
+    onSelect: (Int) -> Unit,
+    // Clears this question's answer so it can be attempted again.
+    onRetry: () -> Unit
 ) {
     val answered = selected >= 0
     val isDark = isSystemInDarkTheme()
@@ -201,34 +205,68 @@ fun McqQuestionCard(
                     )
                 }
 
-                // Show where the question came from, so a wrong answer is also a quick lesson.
+                // Reasons (AI mode): why the picked option is wrong, and why the right one is right.
+                val selectedReason = question.reasonFor(selected)
+                val correctReason = question.reasonFor(question.correctIndex)
+                    .ifBlank { question.explanation }
+                if (!correct && selectedReason.isNotBlank()) {
+                    ReasonBlock(
+                        title = "Why ${OptionLetters.getOrElse(selected) { "?" }} is wrong",
+                        body = selectedReason,
+                        accent = MaterialTheme.colorScheme.error
+                    )
+                }
+                if (correctReason.isNotBlank()) {
+                    ReasonBlock(
+                        title = "Why ${OptionLetters.getOrElse(question.correctIndex) { "?" }} is correct",
+                        body = correctReason,
+                        accent = correctColor
+                    )
+                }
+                if (question.explanation.isNotBlank() && question.explanation != correctReason) {
+                    ReasonBlock(title = "Explanation", body = question.explanation, accent = MaterialTheme.colorScheme.primary)
+                }
+
+                // Offline questions have no reasons, so show where the question came from instead.
                 if (question.sourceSentence.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .fillMaxHeight()
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                "From the text",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                question.sourceSentence.trim(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontStyle = FontStyle.Italic,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+                    ReasonBlock(
+                        title = "From the text",
+                        body = question.sourceSentence.trim(),
+                        accent = MaterialTheme.colorScheme.primary,
+                        italic = true
+                    )
+                }
+
+                TextButton(onClick = onRetry, modifier = Modifier.align(Alignment.End)) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Try again")
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ReasonBlock(title: String, body: String, accent: Color, italic: Boolean = false) {
+    Spacer(Modifier.height(8.dp))
+    Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(accent)
+        )
+        Spacer(Modifier.width(10.dp))
+        Column {
+            Text(title, style = MaterialTheme.typography.labelMedium, color = accent)
+            Text(
+                body,
+                style = MaterialTheme.typography.bodyMedium,
+                fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
