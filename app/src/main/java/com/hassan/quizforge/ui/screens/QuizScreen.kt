@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -60,7 +61,13 @@ import com.hassan.quizforge.ui.components.ShortAnswerQuestionCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun QuizScreen(quiz: GeneratedQuiz, onBack: () -> Unit, onExport: () -> Unit) {
+fun QuizScreen(
+    quiz: GeneratedQuiz,
+    onBack: () -> Unit,
+    onExport: () -> Unit,
+    // Shown above the tabs, e.g. when AI generation failed and the offline generator was used.
+    notice: String? = null
+) {
     // Progress is derived from sets of question ids rather than incremented counters, so it can't
     // drift from what the cards show: answering, switching tabs, coming back, or rotating the
     // phone never double-counts. All of it is rememberSaveable so it survives rotation too.
@@ -122,6 +129,29 @@ fun QuizScreen(quiz: GeneratedQuiz, onBack: () -> Unit, onExport: () -> Unit) {
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (notice != null) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+                ) {
+                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            notice,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
+            }
+
             PrimaryTabRow(selectedTabIndex = selectedTab) {
                 tabs.forEachIndexed { index, title ->
                     Tab(

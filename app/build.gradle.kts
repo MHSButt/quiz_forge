@@ -26,6 +26,25 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+
+        // Optional AI question mode, configured only at build time (there is no in-app Settings
+        // screen). Values come from environment variables first - GitHub Actions passes the repo
+        // secrets AI_API_KEY / AI_BASE_URL / AI_MODEL this way - then Gradle properties
+        // (-PAI_API_KEY=... for a local build). The key is never written into this file or git.
+        // No AI_API_KEY means AI mode is off and the app is fully offline.
+        // Blank counts as unset: Actions turns a secret that was never created into "", not null.
+        fun envOrProperty(name: String, default: String): String {
+            val fromEnv = System.getenv(name)?.takeIf { it.isNotBlank() }
+            val fromProperty = (project.findProperty(name) as? String)?.takeIf { it.isNotBlank() }
+            return (fromEnv ?: fromProperty ?: default).replace("\\", "\\\\").replace("\"", "\\\"")
+        }
+
+        buildConfigField("String", "AI_API_KEY", "\"${envOrProperty("AI_API_KEY", "")}\"")
+        buildConfigField(
+            "String", "AI_BASE_URL",
+            "\"${envOrProperty("AI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai")}\""
+        )
+        buildConfigField("String", "AI_MODEL", "\"${envOrProperty("AI_MODEL", "gemini-3.5-flash-lite")}\"")
     }
 
     buildTypes {
@@ -48,6 +67,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -91,6 +111,10 @@ dependencies {
     // Services, no network, no dynamically-downloaded model (that's exactly why this was chosen
     // over ML Kit, which requires both). See the README's "How OCR works" section for details.
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
+
+    // HTTP client for the optional AI question mode (ai/AiQuestionClient). JSON is handled with
+    // org.json, which ships with Android, so no extra JSON library is needed.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

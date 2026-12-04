@@ -68,8 +68,16 @@ fun QuizForgeApp(viewModel: QuizViewModel = viewModel()) {
     // "last known" snapshot to render from while it fades/slides out.
     var lastConfigure by remember { mutableStateOf<UiState.ReadyToConfigure?>(null) }
     var lastQuiz by remember { mutableStateOf<GeneratedQuiz?>(null) }
+    var lastQuizNotice by remember { mutableStateOf<String?>(null) }
     if (state is UiState.ReadyToConfigure) lastConfigure = state
-    if (state is UiState.Success) lastQuiz = state.quiz
+    if (state is UiState.Success) {
+        lastQuiz = state.quiz
+        lastQuizNotice = if (state.fellBackToOffline) {
+            "AI question generation didn't work this time, so these questions were generated offline instead."
+        } else {
+            null
+        }
+    }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         AnimatedContent(
@@ -95,7 +103,8 @@ fun QuizForgeApp(viewModel: QuizViewModel = viewModel()) {
                             pendingExportText = ExportFormatter.format(quiz)
                             val baseName = quiz.sourceFileName.substringBeforeLast('.').ifBlank { "document" }
                             createDocumentLauncher.launch("quiz_$baseName.txt")
-                        }
+                        },
+                        notice = lastQuizNotice
                     )
                 }
 

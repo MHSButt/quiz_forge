@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hassan.quizforge.ai.AiQuestionClient
+import com.hassan.quizforge.ai.AiSettings
 import com.hassan.quizforge.extraction.ChapterDetector
 import com.hassan.quizforge.extraction.DocxParagraph
 import com.hassan.quizforge.extraction.DocxTextExtractor
@@ -55,7 +57,8 @@ sealed interface UiState {
         val totalUnits: Int,
         val chapters: List<DocumentChapter>
     ) : UiState
-    data class Success(val quiz: GeneratedQuiz) : UiState
+    /** [fellBackToOffline]: AI mode was on but failed, so the offline generator was used. */
+    data class Success(val quiz: GeneratedQuiz, val fellBackToOffline: Boolean = false) : UiState
     data class Error(val message: String) : UiState
 }
 
@@ -154,7 +157,12 @@ class QuizViewModel : ViewModel() {
         }
     }
 
-    /** Phase 2: build the quiz from whichever part of the document the user selected. */
+    /**
+     * Phase 2: build the quiz from whichever part of the document the user selected. If this
+     * build has AI mode configured (see [AiSettings]), the AI provider is tried first; any failure
+     * there (no internet, bad key, quota, unparseable reply) falls back to the offline generator,
+     * so the user always gets a quiz.
+     */
     fun generateQuiz(context: Context, selection: SelectionMode, requestedMcq: Int, requestedShort: Int) {
         val appContext = context.applicationContext
         val fileName = pendingFileName
@@ -162,7 +170,11 @@ class QuizViewModel : ViewModel() {
         val mcq = requestedMcq.coerceIn(0, MAX_QUESTIONS_PER_TYPE)
         val short = requestedShort.coerceIn(0, MAX_QUESTIONS_PER_TYPE)
 
-        uiState = UiState.Loading("Generating questions…")
+        val aiSettings = AiSettings.fromBuild
+
+        uiState = UiState.Loading(
+            if (aiSettings.isConfigured) "Generating questions with AI…" else "Generating questions…"
+        )
         viewModelScope.launch {
             val result = withContext(Dispatchers.Default) {
                 runCatching {
@@ -177,13 +189,23 @@ class QuizViewModel : ViewModel() {
 
                     if (rawText.isBlank()) throw EmptyDocumentException(ocrAttempted = usedOcr)
 
-                    val quiz = QuestionGenerator().generate(rawText, mcq, short)
-                    quiz.copy(sourceFileName = fileName)
+                    var fellBackToOffline = false
+                    val quiz = if (aiSettings.isConfigured) {
+                        runCatching { AiQuestionClient.generate(aiSettings, rawText, mcq, short) }
+                            .getOrElse {
+                                fellBackToOffline = true
+                                QuestionGenerator().generate(rawText, mcq, short)
+                            }
+                    } else {
+                        QuestionGenerator().generate(rawText, mcq, short)
+                    }
+
+                    quiz.copy(sourceFileName = fileName) to fellBackToOffline
                 }
             }
 
             uiState = result.fold(
-                onSuccess = { UiState.Success(it) },
+                onSuccess = { (quiz, fellBackToOffline) -> UiState.Success(quiz, fellBackToOffline) },
                 onFailure = { error ->
                     UiState.Error(error.message ?: "Something went wrong while generating the quiz.")
                 }

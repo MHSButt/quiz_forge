@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    NOTE: there is deliberately NO <uses-permission android:name="android.permission.INTERNET" />
-    anywhere in this manifest. Without that permission, Android itself blocks this app from
-    opening any network socket at all - it is not just "configured" to be offline, it is
-    physically unable to make a network call. All document parsing and question generation
-    happens entirely on-device.
+    Document parsing, OCR and the default question generator all run entirely on-device.
+    INTERNET is requested only for the optional AI question mode, which is active only when the
+    APK was built with an AI_API_KEY (see app/build.gradle.kts). In a build without one, the app
+    never opens a network connection.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:name=".QuizForgeApplication"

@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Lock
@@ -58,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.hassan.quizforge.ai.AiSettings
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -166,28 +168,44 @@ fun HomeScreen(
 
                         Spacer(Modifier.height(12.dp))
 
+                        // Must stay honest: when this build has AI mode baked in, the selected
+                        // text does leave the phone, so the badge says so.
+                        val aiActive = AiSettings.fromBuild.isConfigured
+                        val badgeContainer = if (aiActive) {
+                            MaterialTheme.colorScheme.tertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        }
+                        val badgeContent = if (aiActive) {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        }
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = MaterialTheme.shapes.medium,
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer
-                            )
+                            colors = CardDefaults.cardColors(containerColor = badgeContainer)
                         ) {
                             Row(
                                 modifier = Modifier.padding(16.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    Icons.Filled.Lock,
+                                    if (aiActive) Icons.Filled.AutoAwesome else Icons.Filled.Lock,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    tint = badgeContent,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Text(
-                                    "100% on-device - nothing you process ever leaves your phone.",
+                                    if (aiActive) {
+                                        "AI questions are on - the part of the document you select " +
+                                            "is sent to an online AI service to write the questions."
+                                    } else {
+                                        "100% on-device - nothing you process ever leaves your phone."
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    color = badgeContent
                                 )
                             }
                         }

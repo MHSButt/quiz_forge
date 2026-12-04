@@ -1,14 +1,14 @@
 # QuizForge
 
 An Android app that turns a PDF or Word (.docx) document into a quiz - multiple-choice
-questions and short-answer questions - **entirely on the device, with no internet connection
-at all.** This includes scanned/photographed PDF pages: those are read with on-device OCR, not
-sent anywhere.
+questions and short-answer questions - **entirely on the device by default, with no internet
+connection needed.** This includes scanned/photographed PDF pages: those are read with on-device
+OCR, not sent anywhere.
 
-There is no cloud AI model and no server call anywhere in this app. `AndroidManifest.xml`
-deliberately does not request the `INTERNET` permission, which means Android itself blocks the
-app from opening any network socket - this isn't just a design choice, it's enforced by the OS.
-Question generation is done with plain rule-based text processing (sentence splitting,
+By default there is no cloud AI model and no server call. The one exception is the optional AI
+question mode, which is switched on only when the APK is *built* with an AI API key (see
+"AI-powered questions (optional)" below); there is no in-app setting for it. A build without a
+key never opens a network connection. Offline question generation is done with plain rule-based text processing (sentence splitting,
 word-frequency scoring, pattern matching), which is fast and runs instantly on any phone. The
 one place this app does run a model is OCR for scanned pages, and even that runs fully
 on-device via Tesseract (not Google ML Kit, which would require Play Services and an internet
@@ -131,6 +131,37 @@ ndk {
   ic_launcher_foreground.xml`) - swap it any time via Android Studio's Image Asset tool
   (right-click `res` -> New -> Image Asset).
 
+## AI-powered questions (optional)
+
+If the APK is built with an API key for an OpenAI-compatible chat-completions service (Google
+Gemini by default; Groq, OpenRouter, Moonshot/Kimi and others also work), QuizForge sends the
+part of the document you selected to that service and asks it for conceptual, exam-style
+questions instead of the offline generator's pattern-based ones. Large selections are split into
+chunks. If the AI call fails for any reason (no internet, bad key, quota used up, unexpected
+reply), the offline generator is used for that quiz and the quiz screen says so.
+
+There is no Settings screen: AI mode is configured only at build time, through three values that
+are never committed to git:
+
+| Name | Required | Default |
+|---|---|---|
+| `AI_API_KEY` | Yes - without it AI mode is off | (none) |
+| `AI_BASE_URL` | No | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| `AI_MODEL` | No | `gemini-3.5-flash-lite` |
+
+- **GitHub Actions build:** add them as repository secrets (repo **Settings -> Secrets and
+  variables -> Actions -> New repository secret**). The workflow passes them to Gradle.
+- **Local build:** set them as environment variables, or pass `-PAI_API_KEY=...` to Gradle, or
+  put them in `~/.gradle/gradle.properties` (your user folder, not the project's
+  `gradle.properties`, so the key is never committed).
+
+A free Gemini key can be created at https://aistudio.google.com/apikey. The home screen badge
+switches from "100% on-device" to an "AI questions are on" notice in builds that have a key.
+
+Note that the key is compiled into the APK, and anyone with the APK file can extract it. Only
+share an AI-enabled APK with people you trust, use a key dedicated to this app, and delete the
+key in AI Studio if the APK leaks. Everyone using the APK also shares that key's free quota.
+
 ## Project structure
 
 ```
@@ -156,9 +187,14 @@ app/src/main/java/com/hassan/quizforge/
     DistractorGenerator.kt        Picks plausible wrong MCQ options
     QuestionFormatter.kt          Turns a sentence + answer into a question string
     QuestionGenerator.kt          Orchestrates all of the above into a GeneratedQuiz
+  ai/                           Optional AI question mode (only active in builds with AI_API_KEY)
+    AiSettings.kt                 Base URL / key / model, read from BuildConfig
+    AiQuestionClient.kt           OkHttp client for OpenAI-compatible /chat/completions, with chunking
+    AiPromptBuilder.kt            System and user prompts asking for JSON questions
+    AiGenerationException.kt      Typed failures (network, HTTP, parsing); caller falls back offline
   model/Question.kt             Plain data classes: McqQuestion, ShortAnswerQuestion, GeneratedQuiz
   model/DocumentChapter.kt      A detected chapter: title + start/end page or paragraph index
-  viewmodel/QuizViewModel.kt    Holds UI state; two-phase flow (read+detect, then select+generate) off the main thread
+  viewmodel/QuizViewModel.kt    Holds UI state; two-phase flow (read+detect, then select+generate) off the main thread; tries AI first when configured
   ui/                           Jetpack Compose screens
     QuizForgeApp.kt               Top-level composable; wires up file pickers and screen navigation
     screens/HomeScreen.kt         Just the file picker
@@ -258,8 +294,11 @@ can tweak and reason about it in isolation:
 
 ## Privacy
 
-No analytics, no crash reporting, no ads, no accounts, no network permission in the manifest at
-all. Every document you process - including OCR on scanned pages - stays on your device.
+No analytics, no crash reporting, no ads, no accounts. The manifest requests the `INTERNET`
+permission only for the optional AI question mode. In an APK built without an `AI_API_KEY`, the
+app never opens a network connection, and every document you process - including OCR on scanned
+pages - stays on your device. In an APK built with a key, only the text of the part you select to
+quiz on is sent, to the AI service configured at build time; nothing else leaves the device.
 
 ## Third-party components
 

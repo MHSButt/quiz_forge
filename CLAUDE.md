@@ -1,0 +1,41 @@
+# QuizForge - notes for Claude Code
+
+Android app (Kotlin + Jetpack Compose, Material 3) that turns a PDF or .docx into MCQs and
+short-answer questions. See README.md for the full user-facing description.
+
+## How this project is built
+
+- The owner does NOT build locally with Android Studio. Every build runs on GitHub Actions
+  (`.github/workflows/build-apk.yml`), which uploads a debug APK as the `QuizForge-debug-apk`
+  artifact. Workflow: edit -> commit -> push -> check the Actions run -> paste errors back.
+- The workflow uses the runner's preinstalled Android SDK via `sdkmanager` directly. Do NOT
+  switch back to `android-actions/setup-android@v3` - it broke the build before.
+- `tesseract4android` comes from JitPack (repo declared in `settings.gradle.kts`), version 4.9.0.
+- AGP 9.5.3 (built-in Kotlin, so the app module does not apply the Kotlin Android plugin),
+  Kotlin 2.4.21, Gradle 9.9.3, compose-bom 2026.11.01, minSdk 26, compileSdk 37.2, targetSdk 37,
+  Java/JVM target 17 (CI runs JDK 21).
+
+## Architecture
+
+- `extraction/` - PDF (PDFBox-Android), .docx (hand-rolled zip+XML reader), chapter detection,
+  on-device OCR via Tesseract for scanned pages (chosen over ML Kit to avoid Play Services).
+- `nlp/` - offline rule-based question generator. `QuestionFormatter.kt` avoids clause-clipped
+  subjects and handles "means"/"refers to" with do-support.
+- `ai/` - optional AI question mode, configured ONLY at build time (no Settings screen, by the
+  owner's choice). `AiSettings.fromBuild` reads BuildConfig fields `AI_API_KEY` / `AI_BASE_URL` /
+  `AI_MODEL`, filled in `app/build.gradle.kts` from env vars (GitHub secrets, passed in
+  `build-apk.yml`) or Gradle properties. No key = AI off, fully offline. Generic OpenAI-compatible
+  `/chat/completions` client (OkHttp + org.json); default Gemini base URL and model
+  `gemini-3.5-flash-lite`. Large selections are chunked. Any failure falls back to the offline
+  generator and the quiz screen shows a notice. Never commit a key to the repo.
+- `viewmodel/QuizViewModel.kt` - two-phase flow: read+detect, then select+generate.
+- `ui/` - Home, Configure, Quiz screens; `QuizForgeApp.kt`
+  animates between them with AnimatedContent. Theme: fixed indigo/teal/amber palette;
+  `dynamicColor` defaults to false on purpose.
+
+## Conventions
+
+- INTERNET permission exists only for the opt-in AI mode; keep the README privacy section and
+  the Home screen badge honest if that ever changes.
+- Original launcher icon only - no third-party/university logos.
+- Max 300 questions per type (`MAX_QUESTIONS_PER_TYPE`).

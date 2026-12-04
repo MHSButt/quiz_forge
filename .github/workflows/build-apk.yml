@@ -41,7 +41,14 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
+      # Optional AI question mode. Set these as repo secrets (Settings -> Secrets and variables ->
+      # Actions). With no AI_API_KEY secret the APK is fully offline; AI_BASE_URL and AI_MODEL
+      # fall back to the Gemini defaults in app/build.gradle.kts when not set.
       - name: Build debug APK
+        env:
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
+          AI_MODEL: ${{ secrets.AI_MODEL }}
         run: ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK
