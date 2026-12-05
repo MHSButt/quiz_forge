@@ -41,27 +41,42 @@ data class AiProgress(
  */
 object AiQuestionClient {
 
-    /** Keep each request's source text comfortably inside a small free-tier context/quota. */
-    private const val CHUNK_CHAR_BUDGET = 14_000
+    /**
+     * Largest slice of source text sent in one request (about 15k tokens). The whole selection is
+     * always covered: a long one is split into as many parts as it needs, never truncated.
+     */
+    private const val MAX_PART_CHARS = 60_000
 
-    /** Don't fire off an unbounded number of requests for a huge selection. */
-    private const val MAX_CHUNKS = 6
+    /** Most questions of each type one request is asked for, so each reply stays fast and complete. */
+    private const val PER_PART_CAP = 25
 
-    /** Cap how much one single request is asked to produce, so each call stays fast. */
-    private const val PER_CHUNK_CAP = 12
+    /**
+     * Upper bound on parts for one quiz. Past this, parts just get longer than [MAX_PART_CHARS]
+     * (still far inside the model's context window) rather than making even more requests.
+     */
+    private const val MAX_PARTS = 40
 
     /** Tries per model for temporary failures (overload, rate limit, network) before moving on. */
-    private const val ATTEMPTS_PER_MODEL = 4
+    private const val ATTEMPTS_PER_MODEL = 5
 
     /** Longest single wait between retries, even if the provider asks for more. */
-    private const val MAX_RETRY_DELAY_SECONDS = 20L
+    private const val MAX_RETRY_DELAY_SECONDS = 30L
+
+    /**
+     * Minimum time between the starts of two requests, so a many-part quiz stays under free-tier
+     * per-minute limits (about 15 requests a minute) instead of running into HTTP 429.
+     */
+    private const val MIN_REQUEST_GAP_MS = 4_500L
+
+    /** When the last request was sent, for [MIN_REQUEST_GAP_MS]. */
+    @Volatile private var lastRequestAt = 0L
 
     /** HTTP codes that mean "try again shortly": rate limited, overloaded, or a server hiccup. */
     private val TEMPORARY_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
@@ -87,44 +102,30 @@ object AiQuestionClient {
             return GeneratedQuiz(sourceFileName = "", mcqs = emptyList(), shortAnswers = emptyList())
         }
 
-        val chunks = chunkText(sourceText, CHUNK_CHAR_BUDGET).take(MAX_CHUNKS)
+        val wanted = mcqCount + shortAnswerCount
+        val partCount = maxOf(
+            (sourceText.length + MAX_PART_CHARS - 1) / MAX_PART_CHARS,
+            (maxOf(mcqCount, shortAnswerCount) + PER_PART_CAP - 1) / PER_PART_CAP
+        ).coerceIn(1, MAX_PARTS)
+        val parts = splitIntoParts(sourceText, partCount)
+        // Spread the questions evenly over the parts, so every lecture in the selection gets some.
+        val mcqQuota = spread(mcqCount, parts.size)
+        val shortQuota = spread(shortAnswerCount, parts.size)
+
         val mcqs = mutableListOf<McqQuestion>()
         val shorts = mutableListOf<ShortAnswerQuestion>()
-        // Index into settings.models of the model that last worked, so later chunks start there.
+        // Index into settings.models of the model that last worked, so later parts start there.
         var modelIndex = 0
-        val wanted = mcqCount + shortAnswerCount
-        // Each request asks for at most PER_CHUNK_CAP of each type, so this is how many requests
-        // the quiz should take if every one of them delivers in full.
-        val estimatedParts = ((maxOf(mcqCount, shortAnswerCount) + PER_CHUNK_CAP - 1) / PER_CHUNK_CAP)
-            .coerceIn(1, chunks.size)
+        // Questions a part was meant to write but didn't (too little material, or it failed):
+        // later parts are asked for them on top of their own share.
+        var mcqOwed = 0
+        var shortOwed = 0
+        val failedParts = mutableListOf<Int>()
+        var lastError: AiGenerationException? = null
+        // Set when a part fails in a way retrying won't fix; no further parts are tried.
+        var stop = false
 
-        for ((chunkIndex, chunk) in chunks.withIndex()) {
-            val remainingMcq = mcqCount - mcqs.size
-            val remainingShort = shortAnswerCount - shorts.size
-            if (remainingMcq <= 0 && remainingShort <= 0) break
-
-            val wantMcq = remainingMcq.coerceIn(0, PER_CHUNK_CAP)
-            val wantShort = remainingShort.coerceIn(0, PER_CHUNK_CAP)
-
-            val part = chunkIndex + 1
-            val parts = maxOf(estimatedParts, part)
-            val ready = mcqs.size + shorts.size
-            val partLabel = if (parts > 1) " (part $part of $parts)" else ""
-            val report: (String) -> Unit = { status ->
-                onProgress(AiProgress(ready, wanted, (ready + wantMcq + wantShort).coerceAtMost(wanted), status))
-            }
-
-            val result = try {
-                callWithRetries(settings, modelIndex, chunk, wantMcq, wantShort, partLabel, report)
-                    .also { modelIndex = it.first }
-                    .second
-            } catch (e: AiGenerationException) {
-                // A later chunk failing shouldn't throw away questions already written for
-                // earlier ones: return a shorter AI quiz rather than none at all.
-                if (mcqs.isNotEmpty() || shorts.isNotEmpty()) break
-                throw e
-            }
-
+        fun addResult(result: ChunkResult) {
             for (raw in result.mcqs) {
                 if (mcqs.size >= mcqCount) break
                 val order = raw.options.indices.shuffled()
@@ -152,12 +153,84 @@ object AiQuestionClient {
             }
         }
 
+        /** Runs one part; returns false if it failed even after retries and backup models. */
+        suspend fun runPart(index: Int, wantMcq: Int, wantShort: Int, label: String): Boolean {
+            val ready = mcqs.size + shorts.size
+            val report: (String) -> Unit = { status ->
+                onProgress(AiProgress(ready, wanted, (ready + wantMcq + wantShort).coerceAtMost(wanted), status))
+            }
+            return try {
+                val (usedModel, result) = callWithRetries(
+                    settings, modelIndex, parts[index], wantMcq, wantShort, label, report
+                )
+                modelIndex = usedModel
+                addResult(result)
+                true
+            } catch (e: AiGenerationException) {
+                lastError = e
+                // Wrong key, bad request...: retrying other parts won't help. With nothing written
+                // yet, fail (the caller falls back to offline); otherwise keep what we have.
+                if (!isWorthRetryingLater(e)) {
+                    if (mcqs.isEmpty() && shorts.isEmpty()) throw e
+                    stop = true
+                }
+                false
+            }
+        }
+
+        val label = { i: Int -> if (parts.size > 1) " (part ${i + 1} of ${parts.size})" else "" }
+        // Two parts in a row failing even after all their retries means the provider is down or
+        // the quota is used up: stop there and keep what was written, rather than make the user
+        // wait through the same failure for every remaining part.
+        var consecutiveFailures = 0
+
+        for (i in parts.indices) {
+            val mcqBefore = mcqs.size
+            val shortBefore = shorts.size
+            val wantMcq = (mcqQuota[i] + mcqOwed).coerceAtMost(minOf(PER_PART_CAP, mcqCount - mcqs.size))
+            val wantShort = (shortQuota[i] + shortOwed).coerceAtMost(minOf(PER_PART_CAP, shortAnswerCount - shorts.size))
+            if (wantMcq <= 0 && wantShort <= 0) continue
+            if (runPart(i, wantMcq, wantShort, label(i))) {
+                consecutiveFailures = 0
+            } else {
+                failedParts += i
+                if (stop || ++consecutiveFailures >= 2) break
+            }
+            mcqOwed = (mcqOwed + mcqQuota[i] - (mcqs.size - mcqBefore)).coerceAtLeast(0)
+            shortOwed = (shortOwed + shortQuota[i] - (shorts.size - shortBefore)).coerceAtLeast(0)
+        }
+
+        // Give parts that failed (e.g. the model stayed overloaded) one more go at the end,
+        // asking each for an even share of whatever is still missing.
+        val gaveUp = stop || consecutiveFailures >= 2
+        for ((n, i) in failedParts.withIndex()) {
+            if (gaveUp || stop) break
+            val left = failedParts.size - n
+            val missingMcq = mcqCount - mcqs.size
+            val missingShort = shortAnswerCount - shorts.size
+            if (missingMcq <= 0 && missingShort <= 0) break
+            val wantMcq = ((missingMcq + left - 1) / left).coerceAtMost(PER_PART_CAP)
+            val wantShort = ((missingShort + left - 1) / left).coerceAtMost(PER_PART_CAP)
+            runPart(i, wantMcq, wantShort, " (retrying part ${i + 1} of ${parts.size})")
+        }
+
         if (mcqs.isEmpty() && shorts.isEmpty()) {
-            throw AiGenerationException.Parsing("no usable questions were returned for this selection")
+            throw lastError ?: AiGenerationException.Parsing("no usable questions were returned for this selection")
         }
 
         return GeneratedQuiz(sourceFileName = "", mcqs = mcqs, shortAnswers = shorts)
     }
+
+    /** Failures that may clear up by themselves, so a later part (or a second try) can still work. */
+    private fun isWorthRetryingLater(e: AiGenerationException): Boolean = when (e) {
+        is AiGenerationException.Http -> e.code in TEMPORARY_HTTP_CODES
+        is AiGenerationException.Network, is AiGenerationException.Parsing -> true
+        else -> false
+    }
+
+    /** [total] split into [parts] near-equal whole numbers. */
+    private fun spread(total: Int, parts: Int): List<Int> =
+        List(parts) { i -> total / parts + if (i < total % parts) 1 else 0 }
 
     /**
      * Calls the provider for one chunk, retrying temporary failures (overloaded model, rate
@@ -201,7 +274,7 @@ object AiQuestionClient {
                     if (tryNextModel) break
                     if (!temporary) throw e
                     if (attempt < ATTEMPTS_PER_MODEL) {
-                        val backoffSeconds = 3L shl (attempt - 1) // 3s, 6s, 12s
+                        val backoffSeconds = 3L shl (attempt - 1) // 3s, 6s, 12s, 24s
                         val askedSeconds = (e as? AiGenerationException.Http)?.retryAfterSeconds
                         val waitSeconds = (askedSeconds ?: backoffSeconds).coerceIn(1, MAX_RETRY_DELAY_SECONDS)
                         val why = when (e) {
@@ -232,6 +305,10 @@ object AiQuestionClient {
         mcqWanted: Int,
         shortWanted: Int
     ): ChunkResult {
+        val sinceLast = System.currentTimeMillis() - lastRequestAt
+        if (sinceLast < MIN_REQUEST_GAP_MS) delay(MIN_REQUEST_GAP_MS - sinceLast)
+        lastRequestAt = System.currentTimeMillis()
+
         val messages = JSONArray().apply {
             put(JSONObject().put("role", "system").put("content", AiPromptBuilder.systemPrompt))
             put(
@@ -366,38 +443,30 @@ object AiQuestionClient {
         return text.substring(start, end + 1)
     }
 
-    /** Splits on paragraph breaks, packing as much as fits under [maxChars] per chunk. */
-    private fun chunkText(text: String, maxChars: Int): List<String> {
-        if (text.length <= maxChars) return listOf(text)
+    /**
+     * Splits [text] into [count] parts of roughly equal length, breaking at paragraph boundaries
+     * where possible, so consecutive lectures stay together and the whole text is covered.
+     */
+    private fun splitIntoParts(text: String, count: Int): List<String> {
+        if (count <= 1) return listOf(text)
+        val target = (text.length + count - 1) / count
 
-        val paragraphs = text.split(Regex("\n{2,}"))
-        val chunks = mutableListOf<String>()
+        // Paragraphs, with any single paragraph longer than a part cut into part-sized pieces.
+        val pieces = text.split(Regex("\n{2,}")).flatMap { paragraph ->
+            if (paragraph.length <= target) listOf(paragraph) else paragraph.chunked(target)
+        }
+
+        val parts = mutableListOf<String>()
         val current = StringBuilder()
-
-        fun flush() {
-            if (current.isNotEmpty()) {
-                chunks += current.toString()
+        for (piece in pieces) {
+            if (current.isNotEmpty() && current.length + piece.length > target && parts.size < count - 1) {
+                parts += current.toString()
                 current.clear()
             }
-        }
-
-        for (paragraph in paragraphs) {
-            if (paragraph.length > maxChars) {
-                flush()
-                var start = 0
-                while (start < paragraph.length) {
-                    val end = (start + maxChars).coerceAtMost(paragraph.length)
-                    chunks += paragraph.substring(start, end)
-                    start = end
-                }
-                continue
-            }
-            if (current.length + paragraph.length + 2 > maxChars) flush()
             if (current.isNotEmpty()) current.append("\n\n")
-            current.append(paragraph)
+            current.append(piece)
         }
-        flush()
-
-        return chunks
+        if (current.isNotBlank()) parts += current.toString()
+        return parts.filter { it.isNotBlank() }
     }
 }
