@@ -141,8 +141,10 @@ ndk {
 If the APK is built with an API key for an OpenAI-compatible chat-completions service (Google
 Gemini by default; Groq, OpenRouter, Moonshot/Kimi and others also work), QuizForge sends the
 part of the document you selected to that service and asks it for conceptual, exam-style
-questions instead of the offline generator's pattern-based ones. Large selections are split into
-chunks. If the AI call fails for any reason (no internet, bad key, quota used up, unexpected
+questions instead of the offline generator's pattern-based ones. Large selections (a whole book
+of lectures, say) are split into parts and the questions are spread evenly across all of them, so
+every lecture gets questions; a 300-page, 300-question quiz takes around a dozen requests and
+several minutes. If some parts fail, the quiz keeps the questions the other parts produced. If the AI call fails for any reason (no internet, bad key, quota used up, unexpected
 reply), the offline generator is used for that quiz and the quiz screen says so.
 
 There is no Settings screen: AI mode is configured only at build time, through three values that

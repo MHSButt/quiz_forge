@@ -26,10 +26,14 @@ short-answer questions. See README.md for the full user-facing description.
   `AI_MODEL`, filled in `app/build.gradle.kts` from env vars (GitHub secrets, passed in
   `build-apk.yml`) or Gradle properties. No key = AI off, fully offline. Generic OpenAI-compatible
   `/chat/completions` client (OkHttp + org.json); default Gemini base URL and model
-  `gemini-3.5-flash-lite`. Large selections are chunked. Any failure falls back to the offline
+  `gemini-3.5-flash-lite`. The WHOLE selection is covered: it is split into
+  equal parts at paragraph breaks (<=60k chars each, max 40 parts, <=25 questions of each type per
+  request) with questions spread evenly; a part's shortfall is carried to later parts, failed parts
+  get one more try at the end, two consecutive failed parts stop the run (keeping what was written),
+  and requests are spaced >=4.5 s apart for free-tier per-minute limits. Any failure falls back to the offline
   generator and the quiz screen shows a notice with the error. `AI_MODEL` may be a comma-separated
-  list: 408/429/5xx/network errors are tried 4x per model with backoff 3/6/12 s (Retry-After honoured,
-  max 20 s), 404 skips to the next model, and a later chunk failing keeps earlier chunks' questions.
+  list: 408/429/5xx/network errors are tried 5x per model with backoff 3/6/12/24 s (Retry-After honoured,
+  max 30 s), 404 skips to the next model, and a later chunk failing keeps earlier chunks' questions.
   Generation shows a `UiState.Generating` overlay on the Configure screen with a percentage
   (`AiProgress` callbacks; the ViewModel eases the bar while a request runs), a retry countdown,
   and a "Stop" button that cancels the OkHttp call (async `enqueue`, not blocking `execute`).
