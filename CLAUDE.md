@@ -27,9 +27,12 @@ short-answer questions. See README.md for the full user-facing description.
   `build-apk.yml`) or Gradle properties. No key = AI off, fully offline. Generic OpenAI-compatible
   `/chat/completions` client (OkHttp + org.json); default Gemini base URL and model
   `gemini-3.5-flash-lite`. The WHOLE selection is covered: it is split into
-  equal parts at paragraph breaks (<=60k chars each, max 40 parts, <=25 questions of each type per
-  request) with questions spread evenly; a part's shortfall is carried to later parts, failed parts
-  get one more try at the end, two consecutive failed parts stop the run (keeping what was written),
+  equal parts at paragraph breaks (<=60k chars each, max 40 parts, <=15 questions of each type per
+  request) with questions spread evenly; the prompt asks for an EXACT count (models otherwise stop
+  around 10 per reply); a part's shortfall is carried to later parts, then up to 4 top-up passes ask
+  the parts with the fewest questions (failed ones first) for what is still missing, sending the
+  questions already written from that part as "don't repeat" (duplicate stems are dropped); a pass
+  adding <3 stops, two consecutive failed requests stop the run (keeping what was written),
   and requests are spaced >=4.5 s apart for free-tier per-minute limits. Any failure falls back to the offline
   generator and the quiz screen shows a notice with the error. `AI_MODEL` may be a comma-separated
   list: 408/429/5xx/network errors are tried 5x per model with backoff 3/6/12/24 s (Retry-After honoured,

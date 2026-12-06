@@ -27,8 +27,11 @@ internal object AiPromptBuilder {
           to see the original text.
         - Base every question strictly on the material given. Don't invent facts it doesn't
           support.
-        - If the material doesn't contain enough distinct ideas to reach the requested count,
-          return fewer items rather than padding with repeats or trivial variations.
+        - Always write the full number of questions asked for. To reach it without repeating
+          yourself, cover the WHOLE material - not just its main headings but also its smaller
+          details, definitions, examples, comparisons, causes and effects, processes, and
+          applications - and mix easy, medium and hard questions. Never repeat a question or
+          ask the same point twice in different words.
 
         Respond with ONLY one JSON object, no markdown code fences, no commentary before or after
         it, matching exactly this shape:
@@ -50,13 +53,23 @@ internal object AiPromptBuilder {
         option in the same order. "correctIndex" is a 0-based index into "options".
     """.trimIndent()
 
-    fun userPrompt(sourceText: String, mcqWanted: Int, shortWanted: Int): String {
+    fun userPrompt(
+        sourceText: String,
+        mcqWanted: Int,
+        shortWanted: Int,
+        alreadyAsked: List<String> = emptyList()
+    ): String {
         return buildString {
             append("Study material follows between the markers below.\n\n")
-            append("Write up to $mcqWanted multiple-choice question(s) in \"mcqs\" ")
-            append("and up to $shortWanted short-answer question(s) in \"shortAnswers\".\n")
+            append("Write exactly $mcqWanted multiple-choice question(s) in \"mcqs\" ")
+            append("and exactly $shortWanted short-answer question(s) in \"shortAnswers\".\n")
             if (mcqWanted == 0) append("(Return an empty \"mcqs\" array.)\n")
             if (shortWanted == 0) append("(Return an empty \"shortAnswers\" array.)\n")
+            if (alreadyAsked.isNotEmpty()) {
+                append("\nThese questions were already written from this material. Do NOT repeat them ")
+                append("or test the same point again - pick other parts and details of the material:\n")
+                for (q in alreadyAsked) append("- ").append(q).append('\n')
+            }
             append("\n--- STUDY MATERIAL START ---\n")
             append(sourceText)
             append("\n--- STUDY MATERIAL END ---")
